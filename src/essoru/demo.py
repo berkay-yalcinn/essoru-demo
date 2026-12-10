@@ -14,8 +14,10 @@ SSS'de arama #74 ile kaldırıldı: proje yalnızca iki sorunun benzerliğini ö
 from __future__ import annotations
 
 import argparse
+import base64
 import gzip
 import pickle
+import re
 from html import escape
 from pathlib import Path
 
@@ -23,7 +25,8 @@ import numpy as np
 
 from essoru.data import clean, read_jsonl, split
 from essoru.embedding import Embeddings
-from essoru.features import DiffFeatures, PieceAnalyzer, QuestionEncoder, TfIdf, difference_details, question_types
+from essoru.features import (DiffFeatures, PieceAnalyzer, QuestionEncoder, TfIdf, content_words, difference_details,
+                             question_types, same_root)
 from essoru.metrics import accuracy_threshold, platt_apply, platt_fit
 from essoru.pair_configs import SELECTED_CONFIG, build_model, training_pairs
 from essoru.tokenizer import END, BPETokenizer
@@ -32,6 +35,47 @@ from essoru.model_files import MODEL_EMBEDDING, MODEL_TOKENIZER
 ROOT = Path(__file__).resolve().parents[2]
 ENGINE_FILE = ROOT / "artifacts" / "demo_engine.pkl.gz"
 ENGINE_FORMAT = "essoru-demo-1"
+LOGO_FILE = Path(__file__).resolve().parent / "assets" / "logo.webp"
+
+# Logodaki iki renk (#98)
+NAVY, BLUE = "#0a3296", "#009edf"
+
+# Hazır örnekler (#98): veri setindeki üniversite sorularına benzer, farklı tarzlarda; seçilen model hepsinde
+# doğru tarafta ve eşikten belirgin uzakta puan veriyor (ilk beşi aynı, son beşi farklı anlamda)
+EXAMPLES = [
+    ["Burs için nereye başvurmalıyım?", "Burs başvurusu nereye yapılır?"],
+    ["Ders kaydımı yapamadım ne yapmalıyım?", "Belirlenen tarihlerde ders kaydı yapamadım, ne yapmam gerekiyor?"],
+    ["Staj sigortası hakkında bilgi alabilir miyim?", "Staj sigortası ile ilgili bilgi almak istiyorum"],
+    ["Kütüphane hafta sonu açık mı?", "Kütüphane cumartesi ve pazar günleri açık mı?"],
+    ["Erasmus başvuruları ne zaman başlıyor?", "Erasmus için başvuru tarihleri ne zaman?"],
+    ["Burs başvurusu nereye yapılır?", "Burs başvurusu ne zaman yapılır?"],
+    ["Aldığım burs kaç yıl geçerli?", "Hangi durumlarda bursum kesilir?"],
+    ["Staj zorunlu mu?", "Staj kaç gün sürüyor?"],
+    ["Mezuniyet töreni ne zaman yapılacak?", "Mezun olmak için kaç kredi gerekiyor?"],
+    ["Yurt ücretleri ne kadar?", "Kütüphane saat kaçta kapanıyor?"],
+]
+
+
+def logo_data_uri() -> str:
+    """Logoyu sayfaya gömmek için base64 veri adresi; Colab'da da ayrı dosya sunmak gerekmez."""
+    return "data:image/webp;base64," + base64.b64encode(LOGO_FILE.read_bytes()).decode("ascii")
+
+
+# Yorumda konu olarak gösterilmeyecek fiil çekimleri: başvurmalıyım, yapılır, yapamadım, başlayacak...
+_VERBAL = re.compile(r"(yor\w{0,4}|[ae]c[ae]k\w{0,3}|m[ae]l[ıi]\w{0,4}|[ae]bil\w{0,6}|[ıiuü]l[ıiuü]r|[ıiuü]n[ıiuü]r"
+                     r"|[ae]m[ae]d[ıi]\w{0,3}|d[ıiuü]m|t[ıiuü]m|m[ae]k|m[ıiuü]ş\w{0,3})$")
+
+
+def shared_topics(q1: str, q2: str) -> list[str]:
+    """İki soruda ortak geçen konu kelimeleri (aynı kökten olanlar dahil, fiiller hariç), 1. sorudaki biçimiyle."""
+    other = content_words(q2)
+    return [w for w in content_words(q1) if any(w == v or same_root(w, v) for v in other) and not _VERBAL.search(w)]
+
+
+def _content_only(words: list[str], question: str) -> list[str]:
+    """Farklı kelimelerden soru kelimeleri ve dolgu kelimeleri atılmış olanlar; hepsi atılırsa olduğu gibi."""
+    keep = set(content_words(question))
+    return [w for w in words if w in keep] or words
 
 
 def to_score(x: float) -> int:
@@ -44,7 +88,7 @@ class DemoEngine:
 
     def __init__(self, tok, emb: Embeddings, train: list[dict], val: list[dict], corpus: list[str],
                  seed: int = 0, config: str = SELECTED_CONFIG, extra_paraphrases=()) -> None:
-        self.tok, self.config, self.n_train = tok, config, len(train)
+        self.tok, self.config = tok, config
         self.analyzer = PieceAnalyzer(tok)
         self.tfidf = TfIdf.fit_pairs(train, self.analyzer)
         self.encoder = QuestionEncoder(emb, tok, weighting="mean", center=True, remove_pc=True).fit(corpus)
@@ -120,9 +164,11 @@ class DemoEngine:
             "vector_score": to_score(r["embedding"]),
             "align_score": to_score(align),
             "meaning_score": to_score(r["probability"]),
+            "threshold_score": to_score(r["threshold"]),
+            "same": bool(r["same"]),
             "short": r["short"],
             "types1": sorted(question_types(q1)), "types2": sorted(question_types(q2)),
-            "n_train": self.n_train,
+            "shared": shared_topics(q1, q2),
         }
 
 
@@ -132,15 +178,17 @@ TYPE_NAMES = {"zaman": "ne zaman", "yer": "nerede / nereye", "yöntem": "nasıl"
 CSS = """
 footer, .show-api, .built-with {display: none !important;}
 .gradio-container {max-width: 980px !important; margin: 0 auto !important;}
-#baslik {text-align: center; padding: 28px 0 8px;}
-#baslik h1 {font-size: 2.4rem; margin: 0; background: linear-gradient(90deg, #4f46e5, #0ea5e9);
+#baslik {text-align: center; padding: 24px 0 8px;}
+#baslik img {width: 96px; height: 96px; display: block; margin: 0 auto 10px;}
+#baslik h1 {font-size: 2.5rem; font-weight: 800; letter-spacing: -.5px; margin: 0;
+  background: linear-gradient(90deg, #0a3296, #009edf);
   -webkit-background-clip: text; background-clip: text; color: transparent;}
 #baslik p {margin: 6px auto 0; opacity: .75; font-size: 1.05rem; max-width: 640px;}
 .es {font-size: 15px; line-height: 1.55;}
 .es .kart {border: 1px solid var(--border-color-primary); border-radius: 16px; padding: 18px 20px; margin: 14px 0;
   background: var(--block-background-fill); box-shadow: 0 1px 3px rgba(0,0,0,.06);}
 .es .adim {display: flex; align-items: center; gap: 10px; margin-bottom: 4px;}
-.es .no {width: 28px; height: 28px; border-radius: 50%; background: linear-gradient(135deg, #4f46e5, #0ea5e9);
+.es .no {width: 28px; height: 28px; border-radius: 50%; background: linear-gradient(135deg, #0a3296, #009edf);
   color: #fff; font-weight: 700; display: flex; align-items: center; justify-content: center; flex: none;}
 .es h3 {margin: 0; font-size: 1.1rem;}
 .es .aciklama {opacity: .72; margin: 2px 0 12px;}
@@ -149,23 +197,25 @@ footer, .show-api, .built-with {display: none !important;}
 .es .merdiven {border: 1px solid var(--border-color-primary); border-radius: 12px; padding: 8px 10px;
   background: rgba(127,127,127,.04);}
 .es .basamak {display: flex; flex-wrap: nowrap; gap: 3px; margin: 3px 0;}
-.es .basamak.son .parca {background: rgba(79,70,229,.85); color: #fff;}
-.es .parca {display: inline-block; padding: 1px 6px; border-radius: 5px; font-family: monospace; font-size: 13.5px;
-  background: rgba(79,70,229,.13);}
+.es .basamak.son .parca {background: #0a3296; color: #fff;}
+.es .parca {display: inline-block; padding: 1px 6px; border-radius: 5px; font-family: var(--font-mono); font-size: 13.5px;
+  background: rgba(0,158,223,.15);}
 .es .ok {font-size: 11px; opacity: .45; text-align: center; line-height: 1;}
 .es table.vektor {border-collapse: collapse; width: 100%; font-size: 14px;}
 .es table.vektor th, .es table.vektor td {padding: 6px 8px; border-bottom: 1px solid var(--border-color-primary);
   text-align: right; white-space: nowrap;}
 .es table.vektor th:first-child, .es table.vektor td:first-child,
 .es table.vektor th:nth-child(2), .es table.vektor td:nth-child(2) {text-align: left;}
-.es table.vektor td.sayi {font-family: monospace;}
-.es table.vektor tr.toplam td {font-weight: 700; border-bottom: 0; background: rgba(14,165,233,.08);}
+.es table.vektor td.sayi {font-family: var(--font-mono);}
+.es table.vektor tr.toplam td {font-weight: 700; border-bottom: 0; background: rgba(0,158,223,.10);}
 .es .olcumler {display: grid; grid-template-columns: 1fr 1fr; gap: 14px;}
 .es .olcum {border-radius: 12px; padding: 14px; background: rgba(127,127,127,.06);}
 .es .olcum .ad {font-weight: 600;}
 .es .olcum .deger {font-size: 1.9rem; font-weight: 700;}
 .es .cubuk {height: 8px; border-radius: 4px; background: rgba(127,127,127,.18); overflow: hidden; margin: 4px 0 8px;}
-.es .cubuk i {display: block; height: 100%; background: linear-gradient(90deg, #4f46e5, #0ea5e9);}
+.es .cubuk i {display: block; height: 100%; background: linear-gradient(90deg, #0a3296, #009edf);}
+.es .yorum {border-left: 4px solid #009edf; background: rgba(0,158,223,.08); padding: 12px 14px; border-radius: 10px;
+  margin: 0;}
 .es .olcum p {margin: 0; font-size: 13.5px; opacity: .75;}
 .es .sonuc {display: flex; align-items: center; gap: 22px; flex-wrap: wrap;}
 .es .halka {width: 140px; height: 140px; border-radius: 50%; display: flex; align-items: center;
@@ -287,7 +337,7 @@ def render_html(r: dict) -> str:
                              "İki sorunun vektörü ne kadar aynı yöne bakıyor? Farklı ama yakın anlamlı kelimeler "
                              "de benzer sayılır.")
                   + "</div>")
-    ring = (f'<div class="halka" style="background:conic-gradient(#4f46e5, #0ea5e9 {r["meaning_score"]}%, '
+    ring = (f'<div class="halka" style="background:conic-gradient({NAVY}, {BLUE} {r["meaning_score"]}%, '
             f'rgba(127,127,127,.18) 0)"><div>%{r["meaning_score"]}</div></div>')
     warning = ('<div class="uyari">Sorulardan biri tek kelime. Sistem kısaltılmış bir soruyu tam sorudan iyi '
                'ayıramıyor; bu sonuca güvenmeyin.</div>') if r["short"] else ""
@@ -297,10 +347,44 @@ def render_html(r: dict) -> str:
                   "İki sorunun aynı şeyi sorma olasılığı. Model yukarıdaki ölçümleri ve aşağıdaki işaretleri "
                   "birlikte değerlendirir.",
                   f'<div class="sonuc">{ring}</div>{warning}'
-                  f'<h3 style="margin-top:16px">Neye göre puanlandı?</h3><ul class="nedenler">{reasons}</ul>'
-                  f'<p class="not">Model bu işaretleri, insanların "aynı" ya da "farklı" diye etiketlediği '
-                  f'{r["n_train"]} soru çiftinden öğrendiği ağırlıklarla birleştirir.</p>')
-    return f'<div class="es">{step1}{step2}{step3}{step4}</div>'
+                  f'<h3 style="margin-top:16px">Neye göre puanlandı?</h3><ul class="nedenler">{reasons}</ul>')
+    step5 = _card(5, "Yorum", "Üç ölçünün birlikte söylediği.", f'<p class="yorum">{commentary(r)}</p>')
+    return f'<div class="es">{step1}{step2}{step3}{step4}{step5}</div>'
+
+
+def commentary(r: dict) -> str:
+    """Ortak parça, kelime anlamı ve anlam benzerliğini birlikte yorumlayan kısa metin (#98)."""
+    p, v, m, t = r["piece_score"], r["vector_score"], r["meaning_score"], r["threshold_score"]
+    topic = (f"İki soru da {_words(r['shared'][:1])} ile ilgili. " if r["shared"]
+             else "Sorular ortak bir konu kelimesi paylaşmıyor. ")
+    similar = f"kelimeler benzese de (%{p} / %{v}) " if p >= 40 or v >= 60 else ""
+    t1, t2 = r["types1"], r["types2"]
+    if r["same"]:
+        if p >= 50:
+            body = (f"Kelimelerin çoğu ortak (%{p}) ve anlamları da yakın (%{v}); model iki sorunun aynı bilgiyi "
+                    f"istediğini düşünüyor (%{m}).")
+        else:
+            body = (f"Sorular farklı kelimelerle yazılmış (ortak parça %{p}), ama kelimelerin anlamı yakın (%{v}); "
+                    f"model ikisinin aynı bilgiyi istediği sonucuna varıyor (%{m}).")
+    elif not r["shared"] and p < 30 and v < 50:
+        body = f"Hem kelimeler (%{p}) hem anlamlar (%{v}) birbirinden uzak; model bunları farklı sorular sayıyor (%{m})."
+    elif t1 and t2 and not set(t1) & set(t2):
+        body = (f"Ama 1. soru {_types(t1)}, 2. soru {_types(t2)} diye soruyor; {similar}"
+                f"model farklı bilgiler istendiğini düşünüyor (%{m}).")
+    elif r["diff1"] and r["diff2"] and r["align_score"] < 50:
+        d1, d2 = _content_only(r["diff1"], r["q1"]), _content_only(r["diff2"], r["q2"])
+        body = (f"Ama {_words(d1[:3])} ile {_words(d2[:3])} birbirinden uzak; model sorunun "
+                f"konusunun ya da istenen bilginin değiştiğini düşünüyor (%{m}).")
+    elif bool(r["diff1"]) != bool(r["diff2"]):
+        body = (f"Ama bir soruda fazladan {_words((r['diff1'] or r['diff2'])[:3])} var; model bunun soruyu "
+                f"değiştirdiğini düşünüyor (%{m}).")
+    else:
+        body = (f"Ortak kelimeler olsa da (%{p} / %{v}) model iki sorunun farklı şeyler sorduğunu "
+                f"düşünüyor (%{m}).")
+    edge = " Ancak puan sınıra yakın; bu sonuç kesin değil." if abs(m - t) < 8 else ""
+    if r.get("short"):
+        edge += " Sorulardan biri tek kelime olduğu için bu yoruma güvenmeyin."
+    return topic + body + edge
 
 
 def build_engine() -> DemoEngine:
@@ -332,15 +416,16 @@ def create_app(engine: DemoEngine):
         return render_html(engine.explain(q1, q2))
 
     with gr.Blocks(title="EşSoru") as app:
-        gr.HTML('<div id="baslik"><h1>EşSoru</h1><p>Aklınızdaki iki soruyu yazın. Ne kadar benzediklerini ve '
-                "sistemin bu sonuca nasıl vardığını adım adım görün.</p></div>")
+        gr.HTML(f'<div id="baslik"><img src="{logo_data_uri()}" alt="EşSoru logosu"><h1>EşSoru</h1>'
+                "<p>Aklınızdaki iki soruyu yazın. Ne kadar benzediklerini ve sistemin bu sonuca nasıl vardığını "
+                "adım adım görün.</p></div>")
         with gr.Row(equal_height=True):
             q1 = gr.Textbox(label="1. soru", placeholder="Örnek: Bursum ne zaman başlayacak?")
             q2 = gr.Textbox(label="2. soru", placeholder="Örnek: Burs ödemeleri ne zaman başlıyor?")
         button = gr.Button("Karşılaştır", variant="primary", size="lg")
-        gr.Examples([["Burs için nereye başvurmalıyım?", "Burs başvurusu nereye yapılır?"],
-                     ["Aldığım burs kaç yıl geçerli?", "Hangi durumlarda bursum kesilir?"]],
-                    [q1, q2], label="Hazır örnekler")
+        with gr.Accordion(f"Hazır örnekler ({len(EXAMPLES)} soru çifti)", open=False):
+            gr.Examples(EXAMPLES, [q1, q2], label="Bir çifte tıklayın, sonra Karşılaştır'a basın",
+                        examples_per_page=len(EXAMPLES))
         out = gr.HTML()
         button.click(compare, [q1, q2], out)
         q1.submit(compare, [q1, q2], out)
@@ -352,7 +437,13 @@ def launch(app, share: bool = False, server_name: str | None = "127.0.0.1") -> N
     """Arayüzü açar. share=True herkese açık geçici bir Gradio linki verir (Colab için)."""
     import gradio as gr
 
-    theme = gr.themes.Soft(primary_hue="indigo", secondary_hue="sky")
+    # Inter ve JetBrains Mono Türkçe harflerin hepsini (ı, ğ, ş, İ) düzgün çizer (#98)
+    theme = gr.themes.Soft(primary_hue="blue", secondary_hue="sky",
+                           font=[gr.themes.GoogleFont("Inter"), "system-ui", "sans-serif"],
+                           font_mono=[gr.themes.GoogleFont("JetBrains Mono"), "monospace"]).set(
+        button_primary_background_fill=f"linear-gradient(90deg, {NAVY}, {BLUE})",
+        button_primary_background_fill_hover=f"linear-gradient(90deg, {BLUE}, {NAVY})",
+        button_primary_text_color="#ffffff")
     app.launch(server_name=server_name, share=share, theme=theme, css=CSS)
 
 
