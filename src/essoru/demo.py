@@ -526,19 +526,17 @@ def render_faq_html(query: str, results: list[dict]) -> str:
     """SSS arama sonuçlarını kart olarak çizer."""
     head = ('<div class="adim"><div class="no">?</div><h3>SSS\'de en benzer sorular</h3></div>'
             f'<p class="aciklama">Aranan: <b>{escape(query)}</b>. Sorular ortak parça benzerliğine göre sıralanır; '
-            "her biri için modelin kararı da gösterilir. Veride cevaplar olmadığı için yalnızca sorular listelenir.</p>")
+            "her biri için modelin anlam benzerliği de gösterilir. Veride cevaplar olmadığı için yalnızca sorular listelenir.</p>")
     note = ('<p class="not">Sıralama ortak parça benzerliğiyle yapılır; doğrulama kümesinde en iyi sonucu bu yöntem verdi '
-            "(ilk sonuç %65, ilk 5 sonuç %92 oranında doğru). Modelin kararı yalnızca bilgi içindir. Sorunuz yukarıdaki "
+            "(ilk sonuç %65, ilk 5 sonuç %92 oranında doğru). Anlam benzerliği yalnızca bilgi içindir. Sorunuz yukarıdaki "
             "konuların dışındaysa listelenen sorular yalnızca yazımca en yakın olanlardır.</p>")
     if not results:
         return f'<div class="es"><div class="kart">{head}<p>Sonuç bulunamadı.</p></div></div>'
     rows = []
     for i, r in enumerate(results, 1):
-        label, cls = ("Aynı soru", "iyi") if r["same"] else ("Farklı soru", "kotu")
         rows.append(f'<div class="sss-satir"><div class="sira">{i}</div><div class="sss-soru">{escape(r["question"])}</div>'
                     f'<div class="sss-olcu"><span>Ortak parça %{to_score(r["score"])}</span>'
-                    f'<span>Anlam benzerliği %{to_score(r["probability"])}</span>'
-                    f'<span class="etiket {cls}">{label}</span></div></div>')
+                    f'<span>Anlam benzerliği %{to_score(r["probability"])}</span></div></div>')
     return f'<div class="es"><div class="kart">{head}{"".join(rows)}{note}</div></div>'
 
 

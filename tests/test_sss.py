@@ -41,5 +41,5 @@ def test_sonuc_sayfasi(arama):
     sayfa = render_faq_html("Burs <b>ne</b> zaman?", arama.search("Burs ne zaman yatırılır?", k=5))
     assert "&lt;b&gt;" in sayfa and "<b>ne</b>" not in sayfa
     assert sayfa.count('class="sss-satir"') == 5
-    assert "Aynı soru" in sayfa or "Farklı soru" in sayfa
+    assert "Aynı soru" not in sayfa and "Farklı soru" not in sayfa
     assert "SSS'de" in render_faq_html("x", [])
