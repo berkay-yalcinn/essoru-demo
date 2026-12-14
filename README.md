@@ -8,6 +8,8 @@ Demoda iki sekme var:
 - **İki soruyu karşılaştır:** İki sorunun benzerliğini adım adım gösterir: BPE parçaları, vektörler, benzerlik ölçüleri, karar ve gerekçeler.
 - **SSS'de ara:** Yazılan soruya en benzer 5 soruyu TurkQP'deki 1342 soru içinden bulur ve her biri için modelin kararını gösterir. Veride cevaplar olmadığı için yalnızca sorular listelenir.
 
+Model yalnızca bir üniversitenin öğrenci sorularıyla eğitildiği için demonun başında **"Hangi konularda soru sorabilirim?"** bölümü var. Bu bölüm SSS'deki soruları 16 konuya ayırıp her konudaki soru sayısını gösterir: burs, ders kaydı, hazırlık, staj, askerlik ve benzeri. Bu konuların dışındaki sorularda (kargo, banka, hava durumu gibi) sonuçlar güvenilir değildir.
+
 Bu depoda yalnızca demonun çalışması için gerekenler var:
 - paket kodu,
 - önceden eğitilmiş model (`model/demo_engine.pkl.gz`),

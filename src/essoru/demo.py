@@ -19,6 +19,7 @@ import base64
 import gzip
 import pickle
 import re
+from collections import Counter
 from html import escape
 from pathlib import Path
 
@@ -43,9 +44,45 @@ FAQ_FILE = Path(__file__).resolve().parent / "assets" / "sss.txt"
 # Logodaki iki renk (#98)
 NAVY, BLUE = "#0a3296", "#009edf"
 
-# SSS sekmesindeki hazır sorgular
-FAQ_EXAMPLES = ["Mezuniyet töreni ne zaman?", "Askerliğimi nasıl erteletebilirim?", "Burs başvuruları ne zaman yapılıyor?",
-                "Öğrenci belgesi nereden alınır?", "Çift anadal yapabilir miyim?"]
+# SSS konuları: (ad, temizlenmiş soruda aranan kalıp, örnek soru). Sıra önemli: soru ilk eşleşen konuya girer.
+# Kalıplar SSS'deki sorulara bakılarak elle yazıldı; konular kullanıcıya hangi konularda sorabileceğini göstermek içindir.
+TOPICS = [
+    ("Askerlik", r"\basker|\btecil|bakaya", "Askerlik tecil işlemleri nasıl yapılır?"),
+    ("Erasmus ve uluslararası öğrenciler", r"erasmus|uluslar ?arası|yurt ?dışı|değişim programı|exchange|ikamet",
+     "Erasmus ile ilgili nereden bilgi alabilirim?"),
+    ("Burs ve ödüller", r"\bburs|ödül", "Başarı bursu hazırlıkta geçerli mi?"),
+    ("Ücret ve ödemeler", r"ücret|ödeme|\bharç|taksit|indirim|fiyat|kredi kart|\bpara\b",
+     "Eğitim ücretini nasıl ödeyebilirim?"),
+    ("Hazırlık ve İngilizce", r"hazırlık|ingilizce|yabancı dil|muafiyet|\bdil\b|\bbilet|\bkur\b|kurda|repeat",
+     "Bilet sınavı geçme notu kaç?"),
+    ("Yatay geçiş, çift anadal, yandal", r"yatay|anadal|ana dal|yandal|yan dal|bölüm değiştir",
+     "Dış yatay geçiş şartları nelerdir?"),
+    ("Staj, kariyer ve çalışma", r"\bstaj|kariyer|talent|çalışan öğrenci|iş olanak|çalışmak|görevli öğrenci"
+     r"|çalışma imkan|mentor|\biş ilan|\bişe\b|\biş bul|\bcv\b|özgeçmiş", "CV hazırlamak için nereden yardım alabilirim?"),
+    ("Mezuniyet ve diploma", r"mezun|diploma", "Diplomamı kaybettim yeni diploma alabilir miyim?"),
+    ("Sınavlar ve notlar", r"sınav|\bnot\b|notla|notu|ortalama|bütünleme|\bvize\b|final|başarısız|transkript"
+     r"|mazeret|başarı sıra", "Başarı sıramı nasıl öğrenebilirim?"),
+    ("Ders kaydı ve dersler", r"\bders|kayıt yenile|akademik takvim|dönem|add drop|ön koşul|akademik yıl|kredi",
+     "Başka bir üniversiteden ders almam mümkün mü?"),
+    ("Kayıt, belgeler ve öğrenci kartı", r"kayıt|kayd|dondur|belge|evrak|öğrenci kart|kimli|şifre|paso|mail|adres"
+     r"|dilekçe|dekanlık", "Kayıt dondurma şartları nelerdir?"),
+    ("Kampüs, birimler ve iletişim", r"kütüphane|\byurt|kampüs|kuştepe|santral|dolapdere|servis|ulaş|yemek|otopark"
+     r"|kafeterya|\\bnerede\\b|giderim|gidebilirim|binada|iletişim|fotokopi|kuaför|ofis|birim|fakülte|çalışma saat|kitap"
+     r"|yayın|cafe|kafe|banka|müze", "Bilgi Enerji müzesi nerede?"),
+    ("Kulüpler, spor, etkinlikler ve konsey", r"\bspor|kulü[pb]|etkinlik|konser|atölye|salon|festival|tiyatro|sanat"
+     r"|konsey|temsilci|seçim", "Kulüp kurma şartları nelerdir?"),
+    ("Araştırma ve projeler", r"araştırma|proje|ar ge|\berc\b|akademik çalışan|akademik personel",
+     "Öğrenci projelerini nereden öğrenebilirim?"),
+    ("Danışmanlık, sağlık ve destek", r"danışman|psikolo|engelli|sağlık|revir|destek|ilk yardım|koçluk",
+     "Psikolojik danışmandan nasıl randevu alınır?"),
+    ("Lisansüstü, sertifika ve aday öğrenci", r"yüksek lisans|doktora|enstitü|sertifika|aday|özel yetenek|tercih"
+     r"|lisansüstü|dikey geçiş|ikinci öğ|yabancı öğrenci|bölümleri|bölümler|ek yerleştirme|kontenjan|misafir öğrenci",
+     "Dikey geçiş nasıl yapılabilir?"),
+]
+_TOPIC_PATTERNS = [(name, re.compile(pattern)) for name, pattern, _ in TOPICS]
+
+# SSS sekmesindeki hazır sorgular: her konudan bir soru
+FAQ_EXAMPLES = [example for _, _, example in TOPICS]
 
 # Hazır örnekler (#98): veri setindeki üniversite sorularına benzer, farklı tarzlarda; seçilen model hepsinde
 # doğru tarafta ve eşikten belirgin uzakta puan veriyor (ilk beşi aynı, son beşi farklı anlamda)
@@ -248,6 +285,12 @@ footer, .show-api, .built-with {display: none !important;}
 .es .sss-olcu span {opacity: .75;}
 .es .etiket {opacity: 1 !important; color: #fff; font-weight: 700; padding: 1px 8px; border-radius: 999px;}
 .es .etiket.iyi {background: #16a34a;} .es .etiket.kotu {background: #dc2626;}
+.es .konular {margin-top: 4px;}
+.es .konu-listesi {display: flex; flex-wrap: wrap; gap: 8px;}
+.es .konu {display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 12px; border-radius: 999px;
+  background: rgba(0,158,223,.12); border: 1px solid rgba(0,158,223,.35); font-size: 13.5px; cursor: default;}
+.es .konu b {background: linear-gradient(135deg, #0a3296, #009edf); color: #fff; border-radius: 999px;
+  padding: 0 8px; font-size: 12px;}
 @media (max-width: 640px) {.es .olcumler {grid-template-columns: 1fr;}}
 """
 
@@ -423,6 +466,35 @@ def load_engine(path: str | Path = ENGINE_FILE) -> DemoEngine:
     return data["engine"]
 
 
+def topic_of(question: str) -> str | None:
+    """Sorunun SSS konusu; hiçbir konuya girmiyorsa None."""
+    text = clean(question)
+    return next((name for name, pattern in _TOPIC_PATTERNS if pattern.search(text)), None)
+
+
+def faq_topics(questions: list[str]) -> list[dict]:
+    """Her konudaki SSS sorusu sayısı ve örnek soru, çoktan aza."""
+    counts = Counter(topic_of(q) for q in questions)
+    topics = [{"name": name, "count": counts[name], "example": example} for name, _, example in TOPICS]
+    return sorted(topics, key=lambda t: -t["count"])
+
+
+def render_topics_html(topics: list[dict], total: int | None = None) -> str:
+    """Demonun hangi konularda iyi çalıştığını anlatan bölüm. total: SSS'deki bütün soruların sayısı."""
+    covered = sum(t["count"] for t in topics)
+    total = covered if total is None else total
+    chips = "".join(f'<span class="konu" title="Örnek: {escape(t["example"])}">{escape(t["name"])}'
+                    f'<b>{t["count"]}</b></span>' for t in topics)
+    return ('<div class="es"><div class="kart konular">'
+            '<div class="adim"><div class="no">i</div><h3>Hangi konularda soru sorabilirim?</h3></div>'
+            '<p class="aciklama">Model yalnızca bir üniversitenin öğrenci sorularıyla (TurkQP) eğitildi. En iyi sonucu '
+            "aşağıdaki konulardaki sorularda verir. Bu konuların dışındaki sorularda (kargo, banka, hava durumu gibi) "
+            "sonuçlar güvenilir değildir; model ilgisiz sorulara da \"aynı\" diyebilir.</p>"
+            f'<div class="konu-listesi">{chips}</div>'
+            f'<p class="not">Sayılar her konudaki SSS sorusu sayısı; {total} sorunun {covered} tanesi bu konulara giriyor. Bir konunun üstüne gelince örnek bir soru '
+            "görünür; \"SSS'de ara\" sekmesindeki hazır sorularda her konudan bir soru var.</p></div></div>")
+
+
 def load_faq(path: str | Path = FAQ_FILE) -> list[str]:
     """SSS sorularını satır satır okur."""
     return [line.strip() for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -456,7 +528,8 @@ def render_faq_html(query: str, results: list[dict]) -> str:
             f'<p class="aciklama">Aranan: <b>{escape(query)}</b>. Sorular ortak parça benzerliğine göre sıralanır; '
             "her biri için modelin kararı da gösterilir. Veride cevaplar olmadığı için yalnızca sorular listelenir.</p>")
     note = ('<p class="not">Sıralama ortak parça benzerliğiyle yapılır; doğrulama kümesinde en iyi sonucu bu yöntem verdi '
-            "(ilk sonuç %65, ilk 5 sonuç %92 oranında doğru). Modelin kararı yalnızca bilgi içindir.</p>")
+            "(ilk sonuç %65, ilk 5 sonuç %92 oranında doğru). Modelin kararı yalnızca bilgi içindir. Sorunuz yukarıdaki "
+            "konuların dışındaysa listelenen sorular yalnızca yazımca en yakın olanlardır.</p>")
     if not results:
         return f'<div class="es"><div class="kart">{head}<p>Sonuç bulunamadı.</p></div></div>'
     rows = []
@@ -489,6 +562,7 @@ def create_app(engine: DemoEngine, faq_questions: list[str] | None = None):
         gr.HTML(f'<div id="baslik"><img src="{logo_data_uri()}" alt="EşSoru logosu"><h1>EşSoru</h1>'
                 "<p>İki sorunun ne kadar benzediğini ve sistemin bu sonuca nasıl vardığını adım adım görün ya da "
                 "bir soruyu SSS'de arayın.</p></div>")
+        gr.HTML(render_topics_html(faq_topics(searcher.questions), len(searcher.questions)))
         with gr.Tab("İki soruyu karşılaştır"):
             with gr.Row(equal_height=True):
                 q1 = gr.Textbox(label="1. soru", placeholder="Örnek: Bursum ne zaman başlayacak?")
@@ -504,7 +578,7 @@ def create_app(engine: DemoEngine, faq_questions: list[str] | None = None):
         with gr.Tab("SSS'de ara"):
             query = gr.Textbox(label="Soru", placeholder="Örnek: Burs ödemeleri ne zaman yatırılır?")
             search_button = gr.Button("Ara", variant="primary", size="lg")
-            with gr.Accordion(f"Hazır sorular ({len(FAQ_EXAMPLES)})", open=False):
+            with gr.Accordion(f"Hazır sorular (her konudan bir soru, {len(FAQ_EXAMPLES)})", open=False):
                 gr.Examples([[q] for q in FAQ_EXAMPLES], [query], label="Bir soruya tıklayın, sonra Ara'ya basın",
                             examples_per_page=len(FAQ_EXAMPLES))
             faq_out = gr.HTML()
