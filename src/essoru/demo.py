@@ -8,7 +8,8 @@ Eğitilmiş motor save() ile tek dosyaya yazılır, --model ile eğitim yapmadan
 Ekran iki soruyu adım adım gösterir (#94): BPE birleştirme adımları, kelime ve soru vektörleri, ortak parça ve
 kelime anlamı benzerliği, son olarak seçilen modelin (essoru.pair_configs) anlam benzerliği yüzdesi ve gerekçeleri. Eşik val'de
 doğruluğa göre seçilir (#75), olasılık val'de Platt ölçeklemeyle kalibre edilir (#84).
-SSS'de arama #74 ile kaldırıldı: proje yalnızca iki sorunun benzerliğini ölçer.
+SSS'de arama (#74 ile kaldırılmıştı, geri eklendi): TurkQP'deki 1342 soru BPE parçalı TF-IDF ile sıralanır (val'de en iyi
+sonucu veren yöntem: recall@1 0,651, recall@5 0,915); ilk sonuçların her biri için seçilen modelin kararı da gösterilir.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ import numpy as np
 from essoru.data import clean, read_jsonl, split
 from essoru.embedding import Embeddings
 from essoru.features import (DiffFeatures, PieceAnalyzer, QuestionEncoder, TfIdf, content_words, difference_details,
-                             question_types, same_root)
+                             question_types, same_root, sparse_cosine)
 from essoru.metrics import accuracy_threshold, platt_apply, platt_fit
 from essoru.pair_configs import SELECTED_CONFIG, build_model, training_pairs
 from essoru.tokenizer import END, BPETokenizer
@@ -36,9 +37,15 @@ ROOT = Path(__file__).resolve().parents[2]
 ENGINE_FILE = ROOT / "artifacts" / "demo_engine.pkl.gz"
 ENGINE_FORMAT = "essoru-demo-1"
 LOGO_FILE = Path(__file__).resolve().parent / "assets" / "logo.webp"
+# SSS listesi: TurkQP'deki bütün farklı sorular (temizlenmiş hali aynı olanlardan biri); cevaplar veride yok
+FAQ_FILE = Path(__file__).resolve().parent / "assets" / "sss.txt"
 
 # Logodaki iki renk (#98)
 NAVY, BLUE = "#0a3296", "#009edf"
+
+# SSS sekmesindeki hazır sorgular
+FAQ_EXAMPLES = ["Mezuniyet töreni ne zaman?", "Askerliğimi nasıl erteletebilirim?", "Burs başvuruları ne zaman yapılıyor?",
+                "Öğrenci belgesi nereden alınır?", "Çift anadal yapabilir miyim?"]
 
 # Hazır örnekler (#98): veri setindeki üniversite sorularına benzer, farklı tarzlarda; seçilen model hepsinde
 # doğru tarafta ve eşikten belirgin uzakta puan veriyor (ilk beşi aynı, son beşi farklı anlamda)
@@ -231,6 +238,16 @@ footer, .show-api, .built-with {display: none !important;}
   justify-content: center; font-size: 13px; font-weight: 700; color: #fff;}
 .es .ikon.iyi {background: #16a34a;} .es .ikon.kotu {background: #dc2626;} .es .ikon.bilgi {background: #64748b;}
 .es .not {font-size: 13.5px; opacity: .7; margin-top: 12px;}
+.es .sss-satir {display: flex; gap: 12px; align-items: flex-start; padding: 10px 0;
+  border-top: 1px solid var(--border-color-primary);}
+.es .sss-satir:first-of-type {border-top: 0;}
+.es .sira {width: 26px; height: 26px; border-radius: 50%; background: rgba(0,158,223,.15); font-weight: 700;
+  display: flex; align-items: center; justify-content: center; flex: none;}
+.es .sss-soru {flex: 1; font-weight: 600;}
+.es .sss-olcu {display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 13px; flex: none;}
+.es .sss-olcu span {opacity: .75;}
+.es .etiket {opacity: 1 !important; color: #fff; font-weight: 700; padding: 1px 8px; border-radius: 999px;}
+.es .etiket.iyi {background: #16a34a;} .es .etiket.kotu {background: #dc2626;}
 @media (max-width: 640px) {.es .olcumler {grid-template-columns: 1fr;}}
 """
 
@@ -406,30 +423,93 @@ def load_engine(path: str | Path = ENGINE_FILE) -> DemoEngine:
     return data["engine"]
 
 
-def create_app(engine: DemoEngine):
-    """Gradio arayüzü; launch(app) ile açılır."""
+def load_faq(path: str | Path = FAQ_FILE) -> list[str]:
+    """SSS sorularını satır satır okur."""
+    return [line.strip() for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+class FaqSearch:
+    """SSS'de arama: sorular TF-IDF ile sıralanır, ilk sonuçlar için modelin "aynı" olasılığı hesaplanır."""
+
+    def __init__(self, engine: DemoEngine, questions: list[str]) -> None:
+        self.engine, self.questions = engine, list(questions)
+        self._vectors = [engine.tfidf.transform(engine.analyzer(q)) for q in self.questions]
+
+    def search(self, query: str, k: int = 5) -> list[dict]:
+        """En benzer k soru, ortak parça benzerliğine göre büyükten küçüğe."""
+        if not clean(query):
+            return []
+        q = self.engine.tfidf.transform(self.engine.analyzer(query))
+        scores = np.array([sparse_cosine(q, v) for v in self._vectors])
+        order = np.argsort(-scores, kind="stable")[:k]
+        found = [self.questions[i] for i in order]
+        raw = self.engine.model.predict_proba([{"q1": query, "q2": c} for c in found])
+        return [{"question": c, "score": float(scores[i]),
+                 "probability": float(platt_apply(float(r), *self.engine.platt)),
+                 "same": bool(r >= self.engine.raw_threshold)}
+                for c, i, r in zip(found, order, raw)]
+
+
+def render_faq_html(query: str, results: list[dict]) -> str:
+    """SSS arama sonuçlarını kart olarak çizer."""
+    head = ('<div class="adim"><div class="no">?</div><h3>SSS\'de en benzer sorular</h3></div>'
+            f'<p class="aciklama">Aranan: <b>{escape(query)}</b>. Sorular ortak parça benzerliğine göre sıralanır; '
+            "her biri için modelin kararı da gösterilir. Veride cevaplar olmadığı için yalnızca sorular listelenir.</p>")
+    note = ('<p class="not">Sıralama ortak parça benzerliğiyle yapılır; doğrulama kümesinde en iyi sonucu bu yöntem verdi '
+            "(ilk sonuç %65, ilk 5 sonuç %92 oranında doğru). Modelin kararı yalnızca bilgi içindir.</p>")
+    if not results:
+        return f'<div class="es"><div class="kart">{head}<p>Sonuç bulunamadı.</p></div></div>'
+    rows = []
+    for i, r in enumerate(results, 1):
+        label, cls = ("Aynı soru", "iyi") if r["same"] else ("Farklı soru", "kotu")
+        rows.append(f'<div class="sss-satir"><div class="sira">{i}</div><div class="sss-soru">{escape(r["question"])}</div>'
+                    f'<div class="sss-olcu"><span>Ortak parça %{to_score(r["score"])}</span>'
+                    f'<span>Anlam benzerliği %{to_score(r["probability"])}</span>'
+                    f'<span class="etiket {cls}">{label}</span></div></div>')
+    return f'<div class="es"><div class="kart">{head}{"".join(rows)}{note}</div></div>'
+
+
+def create_app(engine: DemoEngine, faq_questions: list[str] | None = None):
+    """Gradio arayüzü; launch(app) ile açılır. SSS listesi verilmezse paketteki sss.txt kullanılır."""
     import gradio as gr
+
+    searcher = FaqSearch(engine, load_faq() if faq_questions is None else faq_questions)
 
     def compare(q1: str, q2: str) -> str:
         if not clean(q1) or not clean(q2):
             return '<div class="es"><div class="kart">İki soruyu da yazın.</div></div>'
         return render_html(engine.explain(q1, q2))
 
+    def faq(query: str) -> str:
+        if not clean(query):
+            return '<div class="es"><div class="kart">Bir soru yazın.</div></div>'
+        return render_faq_html(query, searcher.search(query, k=5))
+
     with gr.Blocks(title="EşSoru") as app:
         gr.HTML(f'<div id="baslik"><img src="{logo_data_uri()}" alt="EşSoru logosu"><h1>EşSoru</h1>'
-                "<p>Aklınızdaki iki soruyu yazın. Ne kadar benzediklerini ve sistemin bu sonuca nasıl vardığını "
-                "adım adım görün.</p></div>")
-        with gr.Row(equal_height=True):
-            q1 = gr.Textbox(label="1. soru", placeholder="Örnek: Bursum ne zaman başlayacak?")
-            q2 = gr.Textbox(label="2. soru", placeholder="Örnek: Burs ödemeleri ne zaman başlıyor?")
-        button = gr.Button("Karşılaştır", variant="primary", size="lg")
-        with gr.Accordion(f"Hazır örnekler ({len(EXAMPLES)} soru çifti)", open=False):
-            gr.Examples(EXAMPLES, [q1, q2], label="Bir çifte tıklayın, sonra Karşılaştır'a basın",
-                        examples_per_page=len(EXAMPLES))
-        out = gr.HTML()
-        button.click(compare, [q1, q2], out)
-        q1.submit(compare, [q1, q2], out)
-        q2.submit(compare, [q1, q2], out)
+                "<p>İki sorunun ne kadar benzediğini ve sistemin bu sonuca nasıl vardığını adım adım görün ya da "
+                "bir soruyu SSS'de arayın.</p></div>")
+        with gr.Tab("İki soruyu karşılaştır"):
+            with gr.Row(equal_height=True):
+                q1 = gr.Textbox(label="1. soru", placeholder="Örnek: Bursum ne zaman başlayacak?")
+                q2 = gr.Textbox(label="2. soru", placeholder="Örnek: Burs ödemeleri ne zaman başlıyor?")
+            button = gr.Button("Karşılaştır", variant="primary", size="lg")
+            with gr.Accordion(f"Hazır örnekler ({len(EXAMPLES)} soru çifti)", open=False):
+                gr.Examples(EXAMPLES, [q1, q2], label="Bir çifte tıklayın, sonra Karşılaştır'a basın",
+                            examples_per_page=len(EXAMPLES))
+            out = gr.HTML()
+            button.click(compare, [q1, q2], out)
+            q1.submit(compare, [q1, q2], out)
+            q2.submit(compare, [q1, q2], out)
+        with gr.Tab("SSS'de ara"):
+            query = gr.Textbox(label="Soru", placeholder="Örnek: Burs ödemeleri ne zaman yatırılır?")
+            search_button = gr.Button("Ara", variant="primary", size="lg")
+            with gr.Accordion(f"Hazır sorular ({len(FAQ_EXAMPLES)})", open=False):
+                gr.Examples([[q] for q in FAQ_EXAMPLES], [query], label="Bir soruya tıklayın, sonra Ara'ya basın",
+                            examples_per_page=len(FAQ_EXAMPLES))
+            faq_out = gr.HTML()
+            search_button.click(faq, query, faq_out)
+            query.submit(faq, query, faq_out)
     return app
 
 

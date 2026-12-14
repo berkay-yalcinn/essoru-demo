@@ -4,6 +4,10 @@
 harf n-gramları) ve sınıflandırıcısı hazır kütüphane kullanılmadan, yalnızca NumPy ile yazıldı. Veri: TurkQP
 (İstanbul Bilgi Üniversitesi soruları).
 
+Demoda iki sekme var:
+- **İki soruyu karşılaştır:** İki sorunun benzerliğini adım adım gösterir: BPE parçaları, vektörler, benzerlik ölçüleri, karar ve gerekçeler.
+- **SSS'de ara:** Yazılan soruya en benzer 5 soruyu TurkQP'deki 1342 soru içinden bulur ve her biri için modelin kararını gösterir. Veride cevaplar olmadığı için yalnızca sorular listelenir.
+
 Bu depoda yalnızca demonun çalışması için gerekenler var:
 - paket kodu,
 - önceden eğitilmiş model (`model/demo_engine.pkl.gz`),
