@@ -97,6 +97,17 @@ EXAMPLES = [
     ["Staj zorunlu mu?", "Staj kaç gün sürüyor?"],
     ["Mezuniyet töreni ne zaman yapılacak?", "Mezun olmak için kaç kredi gerekiyor?"],
     ["Yurt ücretleri ne kadar?", "Kütüphane saat kaçta kapanıyor?"],
+    # Veri setinde olmayan, diğer SSS konularından çiftler (ilk beşi aynı, son beşi farklı anlamda)
+    ["Psikolojik danışmanlıktan nasıl randevu alabilirim?", "Psikolojik danışma birimiyle görüşmek için randevu nasıl alınır?"],
+    ["Bütünleme sınavları ne zaman yapılacak?", "Bütünleme sınav tarihleri ne zaman açıklanır?"],
+    ["Kayıt dondurmak için nereye başvurmalıyım?", "Kaydımı dondurmak için hangi birime başvuruyorum?"],
+    ["Okul taksitlerini kredi kartıyla ödeyebilir miyim?", "Eğitim ücretini kredi kartıyla ödemek mümkün mü?"],
+    ["Yeni bir öğrenci kulübü nasıl kurulur?", "Öğrenci kulübü kurmak için ne yapmalıyım?"],
+    ["Askerlik tecili için hangi belgeler gerekli?", "Spor salonu saat kaçta açılıyor?"],
+    ["Psikolojik danışmanlık ücretli mi?", "Revir hangi binada?"],
+    ["Kampüste otopark var mı?", "Öğrenci belgesini e-devletten alabilir miyim?"],
+    ["Eğitim ücreti kaç taksitle ödenebilir?", "Eğitim ücretinin iadesi nasıl yapılır?"],
+    ["Çift anadal yapan öğrenciler burs alabilir mi?", "Çift anadal başvuruları ne zaman başlıyor?"],
 ]
 
 
@@ -488,8 +499,7 @@ def render_topics_html(topics: list[dict], total: int | None = None) -> str:
     return ('<div class="es"><div class="kart konular">'
             '<div class="adim"><div class="no">i</div><h3>Hangi konularda soru sorabilirim?</h3></div>'
             '<p class="aciklama">Model yalnızca bir üniversitenin öğrenci sorularıyla (TurkQP) eğitildi. En iyi sonucu '
-            "aşağıdaki konulardaki sorularda verir. Bu konuların dışındaki sorularda (kargo, banka, hava durumu gibi) "
-            "sonuçlar güvenilir değildir; model ilgisiz sorulara da \"aynı\" diyebilir.</p>"
+            "aşağıdaki konulardaki sorularda verir.</p>"
             f'<div class="konu-listesi">{chips}</div>'
             f'<p class="not">Sayılar her konudaki SSS sorusu sayısı; {total} sorunun {covered} tanesi bu konulara giriyor. Bir konunun üstüne gelince örnek bir soru '
             "görünür; \"SSS'de ara\" sekmesindeki hazır sorularda her konudan bir soru var.</p></div></div>")

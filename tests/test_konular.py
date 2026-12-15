@@ -31,4 +31,4 @@ def test_konu_bolumu():
     sayfa = render_topics_html(konular)
     for k in konular:
         assert k["name"] in sayfa and f"{k['count']}" in sayfa
-    assert "dışındaki" in sayfa and sayfa.count('class="konu"') == len(konular)
+    assert "kargo" not in sayfa and sayfa.count('class="konu"') == len(konular)
